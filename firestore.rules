@@ -1,0 +1,42 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function role() { return me().role; }
+    function isWarden() { return signedIn() && role() == 'warden'; }
+    function isStaff() { return signedIn() && (role() == 'staff' || role() == 'warden'); }
+
+    match /users/{uid} {
+      // A user can read their own profile; staff/wardens can read everyone (for assignment lists).
+      allow get: if signedIn() && (request.auth.uid == uid || isStaff());
+      allow list: if isStaff();
+      // Sign-up always creates a plain student. Roles are changed by a warden only.
+      allow create: if signedIn() && request.auth.uid == uid && request.resource.data.role == 'student';
+      allow update: if signedIn() && request.auth.uid == uid
+                    && request.resource.data.role == resource.data.role;
+      allow update: if isWarden();
+    }
+
+    match /complaints/{id} {
+      // Public inside the campus: every signed-in user sees every complaint and its days-pending count.
+      allow read: if signedIn();
+      allow create: if signedIn()
+                    && request.resource.data.createdBy == request.auth.uid
+                    && request.resource.data.status == 'open';
+      // Wardens and maintenance staff manage status, assignment, priority.
+      allow update: if isStaff();
+      // Students may upvote/comment on anything...
+      allow update: if signedIn() && request.resource.data.diff(resource.data).affectedKeys()
+                         .hasOnly(['upvotes', 'comments', 'updatedAt']);
+      // ...and re-open their own resolved complaint.
+      allow update: if signedIn() && resource.data.createdBy == request.auth.uid
+                    && resource.data.status == 'resolved'
+                    && request.resource.data.status == 'open'
+                    && request.resource.data.diff(resource.data).affectedKeys()
+                         .hasOnly(['status', 'resolvedAt', 'timeline', 'updatedAt']);
+      allow delete: if isWarden();
+    }
+  }
+}
